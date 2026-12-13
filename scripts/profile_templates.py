@@ -22,6 +22,7 @@ CJK_RE = re.compile(r"[一-鿿]")
 SPOKEN_RE = re.compile(r"[一-鿿A-Za-z0-9]")
 SENT_SPLIT_RE = re.compile(r"(?<=[。！？!?；;])\s*|\n+")
 PARA_SPLIT_RE = re.compile(r"\n\s*\n+")
+BODY_HEADING_RE = re.compile(r"^##\s*(?:口播稿|全文|正文|脚本)[^\n]*$", re.MULTILINE)
 
 TRANSITIONS = [
     "但是", "所以", "万一", "更狠的是", "而且", "然后", "另外",
@@ -52,8 +53,25 @@ def clip(text, limit=48):
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def strip_frontmatter(lines):
+    """Drop a leading YAML frontmatter block if present."""
+    if lines and lines[0].strip() == "---":
+        for i in range(1, len(lines)):
+            if lines[i].strip() == "---":
+                return lines[i + 1:]
+    return lines
+
+
 def extract_title(text):
-    for line in text.splitlines():
+    lines = text.splitlines()
+    if lines and lines[0].strip() == "---":
+        for line in lines[1:]:
+            if line.strip() == "---":
+                break
+            m = re.match(r"title\s*:\s*(.+)", line.strip(), re.IGNORECASE)
+            if m:
+                return m.group(1).strip().strip("\"'")
+    for line in strip_frontmatter(lines):
         line = line.strip()
         if not line:
             continue
@@ -66,11 +84,11 @@ def extract_title(text):
 
 
 def split_title_and_body(text):
-    """Return (title, body) with the title line removed from the body."""
+    """Return (title, body) with frontmatter and the title line removed."""
     title = extract_title(text)
     body_lines = []
     first_nonempty_seen = False
-    for line in text.splitlines():
+    for line in strip_frontmatter(text.splitlines()):
         stripped = line.strip()
         if not first_nonempty_seen and stripped:
             first_nonempty_seen = True
@@ -80,9 +98,22 @@ def split_title_and_body(text):
     return title, "\n".join(body_lines)
 
 
+def select_script_section(body):
+    """If a '## 口播稿/全文/正文/脚本' section exists, profile only that section."""
+    match = BODY_HEADING_RE.search(body)
+    if not match:
+        return body
+    rest = body[match.end():]
+    next_heading = re.search(r"^##\s+", rest, re.MULTILINE)
+    if next_heading:
+        rest = rest[: next_heading.start()]
+    return rest
+
+
 def profile(text, name):
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
     title, body = split_title_and_body(text)
+    body = select_script_section(body)
     sentences = split_sentences(body)
     paragraphs = split_paragraphs(body)
     lengths = [spoken_len(s) for s in sentences]
